@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -64,6 +65,13 @@ test('refuses relative paths, directories and oversized files', async () => {
   await assert.rejects(uploadFile(undefined, { url: base }), /absolute/);
   await assert.rejects(uploadFile(dir, { url: base }), /not a regular file/);
   await assert.rejects(uploadFile(file, { url: base, maxBytes: 3 }), /limit is 3/);
+});
+
+test('caps what it reads even when the reported size is smaller', {
+  skip: !existsSync('/proc/version') && 'needs /proc',
+}, async () => {
+  // /proc files report size 0 but have content.
+  await assert.rejects(uploadFile('/proc/version', { url: base, maxBytes: 3 }), /larger than the limit/);
 });
 
 test('TMPFILES_ALLOWED_DIRS confines uploads, symlinks included', async () => {

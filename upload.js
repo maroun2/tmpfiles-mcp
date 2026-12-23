@@ -1,4 +1,5 @@
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, realpath } from 'node:fs/promises';
 import { basename, delimiter, isAbsolute, sep } from 'node:path';
 
 export const UPLOAD_URL = 'https://tmpfiles.org/api/v1/upload';
@@ -10,7 +11,7 @@ export function allowedDirsFromEnv(env = process.env) {
   return (env.TMPFILES_ALLOWED_DIRS ?? '').split(delimiter).filter(Boolean);
 }
 
-async function checkFile(filePath, allowedDirs, maxBytes) {
+async function readChecked(filePath, allowedDirs, maxBytes) {
   if (typeof filePath !== 'string' || !isAbsolute(filePath)) {
     throw new Error('file_path must be an absolute path');
   }
@@ -22,14 +23,35 @@ async function checkFile(filePath, allowedDirs, maxBytes) {
       throw new Error('file_path is outside TMPFILES_ALLOWED_DIRS');
     }
   }
-  const info = await stat(real);
-  if (!info.isFile()) {
-    throw new Error('file_path is not a regular file');
+  // Check and read one open file, so it cannot be swapped in between. O_NOFOLLOW
+  // refuses a link put there after realpath; O_NONBLOCK keeps a pipe from hanging.
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  const handle = await open(real, flags);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw new Error('file_path is not a regular file');
+    }
+    if (info.size > maxBytes) {
+      throw new Error(`file is ${info.size} bytes, the limit is ${maxBytes}`);
+    }
+    // The reported size can be stale (growing file) or zero (/proc), so cap the read too.
+    const chunks = [];
+    const buffer = Buffer.alloc(1 << 16);
+    let total = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new Error(`file is larger than the limit of ${maxBytes} bytes`);
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return new Blob(chunks);
+  } finally {
+    await handle.close();
   }
-  if (info.size > maxBytes) {
-    throw new Error(`file is ${info.size} bytes, the limit is ${maxBytes}`);
-  }
-  return real;
 }
 
 /** Upload one file and return its public tmpfiles.org URL. */
@@ -39,9 +61,9 @@ export async function uploadFile(filePath, {
   timeoutMs = TIMEOUT_MS,
   maxBytes = MAX_BYTES,
 } = {}) {
-  const real = await checkFile(filePath, allowedDirs, maxBytes);
+  const blob = await readChecked(filePath, allowedDirs, maxBytes);
   const form = new FormData();
-  form.append('file', new Blob([await readFile(real)]), basename(filePath));
+  form.append('file', blob, basename(filePath));
 
   let response;
   let body;
