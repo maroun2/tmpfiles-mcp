@@ -6,9 +6,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import fetch from 'node-fetch';
-import { readFile } from 'fs/promises';
-import FormData from 'form-data';
+import { allowedDirsFromEnv, uploadFile } from './upload.js';
 
 const server = new Server(
   {
@@ -47,46 +45,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 // Handle tool calls
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name === 'upload_file') {
-    const filePath = request.params.arguments.file_path;
+    const filePath = request.params.arguments?.file_path;
 
     try {
-      // Read the file
-      const fileBuffer = await readFile(filePath);
-
-      // Create form data
-      const formData = new FormData();
-      formData.append('file', fileBuffer, {
-        filename: filePath.split('/').pop(),
+      // TMPFILES_API_URL exists for the tests, which point it at a local stub.
+      const url = await uploadFile(filePath, {
+        allowedDirs: allowedDirsFromEnv(),
+        url: process.env.TMPFILES_API_URL || undefined,
       });
-
-      // Upload to tmpfiles.org
-      const response = await fetch('https://tmpfiles.org/api/v1/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
-      const result = await response.json();
-
-      if (result.status === 'success') {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `File uploaded successfully!\n\n**Download link:** [${result.data.url}](${result.data.url})\n\nNote: This file will be automatically deleted after 60 minutes.`,
-            },
-          ],
-        };
-      } else {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Upload failed: ${JSON.stringify(result)}`,
-            },
-          ],
-          isError: true,
-        };
-      }
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `File uploaded successfully!\n\n**Download link:** [${url}](${url})\n\nNote: This file will be automatically deleted after 60 minutes.`,
+          },
+        ],
+      };
     } catch (error) {
       return {
         content: [
